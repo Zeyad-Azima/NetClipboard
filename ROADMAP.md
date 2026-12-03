@@ -473,7 +473,7 @@ Already reserved in RFC Appendix B:
 | Linux (X11) | xclip / xsel | Done (shell-out) |
 | Linux (Wayland) | wl-copy / wl-paste | Done (shell-out) |
 | macOS | pbcopy / pbpaste | Done (shell-out) |
-| Windows | Win32 OpenClipboard/SetClipboardData | Planned |
+| Windows | Win32 OpenClipboard/SetClipboardData | Done |
 | Android | ClipboardManager API | Planned |
 | iOS | UIPasteboard | Planned |
 | Linux (native) | X11 Selections API (libX11) | Planned (replace shell-out) |

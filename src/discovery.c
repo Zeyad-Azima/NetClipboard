@@ -4,13 +4,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 #include <errno.h>
-#include <arpa/inet.h>
-#include <sys/socket.h>
+
+#ifdef _WIN32
+#include <iphlpapi.h>
+#pragma comment(lib, "iphlpapi.lib")
+#pragma comment(lib, "ws2_32.lib")
+#else
 #include <net/if.h>
 #include <ifaddrs.h>
 #include <poll.h>
+#endif
 
 /* DNS record types */
 #define DNS_TYPE_A    1
@@ -92,6 +96,48 @@ static int dns_decode_name(const uint8_t *pkt, int pkt_len, int offset,
 
 /* ---- Get local IP ---- */
 
+#ifdef _WIN32
+static uint32_t get_local_ip(void)
+{
+    ULONG buf_len = 15000;
+    PIP_ADAPTER_ADDRESSES addrs = NULL;
+    uint32_t ip = 0;
+
+    addrs = (PIP_ADAPTER_ADDRESSES)malloc(buf_len);
+    if (!addrs) return 0;
+
+    ULONG ret = GetAdaptersAddresses(AF_INET,
+        GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
+        NULL, addrs, &buf_len);
+
+    if (ret == ERROR_BUFFER_OVERFLOW) {
+        free(addrs);
+        addrs = (PIP_ADAPTER_ADDRESSES)malloc(buf_len);
+        if (!addrs) return 0;
+        ret = GetAdaptersAddresses(AF_INET,
+            GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
+            NULL, addrs, &buf_len);
+    }
+
+    if (ret != NO_ERROR) {
+        free(addrs);
+        return 0;
+    }
+
+    for (PIP_ADAPTER_ADDRESSES cur = addrs; cur; cur = cur->Next) {
+        if (cur->OperStatus != IfOperStatusUp) continue;
+        if (cur->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
+        PIP_ADAPTER_UNICAST_ADDRESS ua = cur->FirstUnicastAddress;
+        if (ua && ua->Address.lpSockaddr->sa_family == AF_INET) {
+            ip = ((struct sockaddr_in *)ua->Address.lpSockaddr)->sin_addr.s_addr;
+            break;
+        }
+    }
+
+    free(addrs);
+    return ip;
+}
+#else
 static uint32_t get_local_ip(void)
 {
     struct ifaddrs *ifs, *ifa;
@@ -108,52 +154,54 @@ static uint32_t get_local_ip(void)
     freeifaddrs(ifs);
     return ip;
 }
+#endif
 
 /* ---- Multicast socket ---- */
 
-static int mdns_socket(void)
+static ncbp_socket_t mdns_socket(void)
 {
-    int sock = socket(AF_INET, SOCK_DGRAM, 0);
-    if (sock < 0) return -1;
+    ncbp_socket_t sock = socket(AF_INET, SOCK_DGRAM, 0);
+    if (sock == NCBP_INVALID_SOCKET) return NCBP_INVALID_SOCKET;
 
     int reuse = 1;
-    setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+    setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, (const char *)&reuse, sizeof(reuse));
 #ifdef SO_REUSEPORT
-    setsockopt(sock, SOL_SOCKET, SO_REUSEPORT, &reuse, sizeof(reuse));
+    setsockopt(sock, SOL_SOCKET, SO_REUSEPORT, (const char *)&reuse, sizeof(reuse));
 #endif
 
-    struct sockaddr_in addr = {
-        .sin_family = AF_INET,
-        .sin_port = htons(NCBP_MDNS_PORT),
-        .sin_addr.s_addr = INADDR_ANY,
-    };
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(NCBP_MDNS_PORT);
+    addr.sin_addr.s_addr = INADDR_ANY;
+
     if (bind(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        close(sock);
-        return -1;
+        ncbp_closesocket(sock);
+        return NCBP_INVALID_SOCKET;
     }
 
     struct ip_mreq mreq;
     inet_pton(AF_INET, NCBP_MDNS_ADDR, &mreq.imr_multiaddr);
     mreq.imr_interface.s_addr = INADDR_ANY;
-    setsockopt(sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq));
+    setsockopt(sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, (const char *)&mreq, sizeof(mreq));
 
     uint8_t ttl = 255;
-    setsockopt(sock, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl));
+    setsockopt(sock, IPPROTO_IP, IP_MULTICAST_TTL, (const char *)&ttl, sizeof(ttl));
 
     uint8_t loop = 1;
-    setsockopt(sock, IPPROTO_IP, IP_MULTICAST_LOOP, &loop, sizeof(loop));
+    setsockopt(sock, IPPROTO_IP, IP_MULTICAST_LOOP, (const char *)&loop, sizeof(loop));
 
     return sock;
 }
 
-static void mdns_send(int sock, const uint8_t *buf, int len)
+static void mdns_send(ncbp_socket_t sock, const uint8_t *buf, int len)
 {
-    struct sockaddr_in dest = {
-        .sin_family = AF_INET,
-        .sin_port = htons(NCBP_MDNS_PORT),
-    };
+    struct sockaddr_in dest;
+    memset(&dest, 0, sizeof(dest));
+    dest.sin_family = AF_INET;
+    dest.sin_port = htons(NCBP_MDNS_PORT);
     inet_pton(AF_INET, NCBP_MDNS_ADDR, &dest.sin_addr);
-    sendto(sock, buf, len, 0, (struct sockaddr *)&dest, sizeof(dest));
+    sendto(sock, (const char *)buf, len, 0, (struct sockaddr *)&dest, sizeof(dest));
 }
 
 /* ---- Announcer (server side) ---- */
@@ -170,7 +218,7 @@ int ncbp_announcer_init(ncbp_announcer_t *a, const char *name, uint16_t port,
     a->ip = get_local_ip();
 
     a->sock = mdns_socket();
-    if (a->sock < 0) {
+    if (a->sock == NCBP_INVALID_SOCKET) {
         NCBP_WARN("mDNS socket failed: %s", strerror(errno));
         return -1;
     }
@@ -238,11 +286,11 @@ int ncbp_announcer_send(ncbp_announcer_t *a)
     /* TXT strings: length-prefixed key=value */
     const char *txt1 = "version=1";
     pkt[pos++] = (uint8_t)strlen(txt1);
-    memcpy(pkt + pos, txt1, strlen(txt1)); pos += strlen(txt1);
+    memcpy(pkt + pos, txt1, strlen(txt1)); pos += (int)strlen(txt1);
     char txt2[32];
     snprintf(txt2, sizeof(txt2), "psk=%s", a->psk_required ? "true" : "false");
     pkt[pos++] = (uint8_t)strlen(txt2);
-    memcpy(pkt + pos, txt2, strlen(txt2)); pos += strlen(txt2);
+    memcpy(pkt + pos, txt2, strlen(txt2)); pos += (int)strlen(txt2);
     int txt_len = pos - rdata_start - 2;
     rdlen = htons((uint16_t)txt_len);
     memcpy(pkt + rdata_start, &rdlen, 2);
@@ -265,9 +313,9 @@ int ncbp_announcer_send(ncbp_announcer_t *a)
 void ncbp_announcer_close(ncbp_announcer_t *a)
 {
     a->running = 0;
-    if (a->sock >= 0) {
-        close(a->sock);
-        a->sock = -1;
+    if (a->sock != NCBP_INVALID_SOCKET) {
+        ncbp_closesocket(a->sock);
+        a->sock = NCBP_INVALID_SOCKET;
     }
 }
 
@@ -276,8 +324,8 @@ void ncbp_announcer_close(ncbp_announcer_t *a)
 int ncbp_discover(ncbp_discovered_server_t *servers, int max_servers,
                  int timeout_sec)
 {
-    int sock = mdns_socket();
-    if (sock < 0) return -1;
+    ncbp_socket_t sock = mdns_socket();
+    if (sock == NCBP_INVALID_SOCKET) return -1;
 
     /* Send PTR query for _ncbp._tcp.local */
     uint8_t query[512];
@@ -285,7 +333,7 @@ int ncbp_discover(ncbp_discovered_server_t *servers, int max_servers,
     query[5] = 1; /* QDCOUNT = 1 */
     int pos = DNS_HDR_SIZE;
     int n = dns_encode_name("_ncbp._tcp.local", query + pos, sizeof(query) - pos);
-    if (n < 0) { close(sock); return -1; }
+    if (n < 0) { ncbp_closesocket(sock); return -1; }
     pos += n;
     query[pos++] = 0; query[pos++] = DNS_TYPE_PTR;
     query[pos++] = 0; query[pos++] = DNS_CLASS_IN;
@@ -293,18 +341,30 @@ int ncbp_discover(ncbp_discovered_server_t *servers, int max_servers,
     mdns_send(sock, query, pos);
 
     int found = 0;
+
+#ifdef _WIN32
+    WSAPOLLFD pfd;
+    pfd.fd = sock;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+#else
     struct pollfd pfd = { .fd = sock, .events = POLLIN };
+#endif
 
     int remaining_ms = timeout_sec * 1000;
     while (remaining_ms > 0 && found < max_servers) {
+#ifdef _WIN32
+        int ret = WSAPoll(&pfd, 1, remaining_ms < 500 ? remaining_ms : 500);
+#else
         int ret = poll(&pfd, 1, remaining_ms < 500 ? remaining_ms : 500);
+#endif
         remaining_ms -= 500;
         if (ret <= 0) continue;
 
         uint8_t buf[4096];
         struct sockaddr_in from;
         socklen_t fromlen = sizeof(from);
-        ssize_t len = recvfrom(sock, buf, sizeof(buf), 0,
+        int len = (int)recvfrom(sock, (char *)buf, sizeof(buf), 0,
                                (struct sockaddr *)&from, &fromlen);
         if (len < DNS_HDR_SIZE) continue;
 
@@ -392,6 +452,6 @@ int ncbp_discover(ncbp_discovered_server_t *servers, int max_servers,
         }
     }
 
-    close(sock);
+    ncbp_closesocket(sock);
     return found;
 }

@@ -29,6 +29,15 @@ certs/*.crt
 draft-azima-ncbp-00.txt
 draft-azima-ncbp-00.html
 
+# Windows build artifacts
+*.exe
+*.obj
+*.lib
+*.dll
+*.exp
+*.pdb
+*.ilk
+
 # OS
 .DS_Store
 Thumbs.db

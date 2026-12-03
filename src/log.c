@@ -18,7 +18,11 @@ void ncbp_log_write(enum ncbp_log_level level, const char *fmt, ...)
 
     time_t now = time(NULL);
     struct tm tm;
+#ifdef _WIN32
+    localtime_s(&tm, &now);
+#else
     localtime_r(&now, &tm);
+#endif
 
     char timebuf[32];
     strftime(timebuf, sizeof(timebuf), "%Y-%m-%d %H:%M:%S", &tm);

@@ -1,9 +1,4 @@
 #include "ncbp/ncbp.h"
-#include <pthread.h>
-#include <unistd.h>
-#include <arpa/inet.h>
-#include <sys/socket.h>
-#include <netinet/tcp.h>
 
 #define TEST_PORT 31337
 #define TEST_PASS "integration-test"
@@ -23,36 +18,35 @@ static int start_test_server(void)
 {
     if (ncbp_server_init(&test_srv, "127.0.0.1", TEST_PORT, TEST_PASS, 0, NULL, NULL) != 0)
         return -1;
-    pthread_t tid;
+    ncbp_thread_t tid;
     server_ready = 0;
-    pthread_create(&tid, NULL, server_thread, NULL);
-    pthread_detach(tid);
-    /* Wait for server to be ready */
-    while (!server_ready) usleep(10000);
-    usleep(100000);
+    ncbp_thread_create(&tid, server_thread, NULL);
+    ncbp_thread_detach(tid);
+    while (!server_ready) ncbp_sleep_ms(10);
+    ncbp_sleep_ms(100);
     return 0;
 }
 
 static void stop_test_server(void)
 {
     ncbp_server_stop(&test_srv);
-    usleep(100000);
+    ncbp_sleep_ms(100);
 }
 
 static int raw_connect(ncbp_conn_t *conn, const char *name, const char *pass,
                        uint8_t dev_id[NCBP_DEVICE_ID_LEN])
 {
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return -1;
+    ncbp_socket_t fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd == NCBP_INVALID_SOCKET) return -1;
 
-    struct sockaddr_in addr = {
-        .sin_family = AF_INET,
-        .sin_port = htons(TEST_PORT),
-    };
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(TEST_PORT);
     inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
 
     if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        close(fd);
+        ncbp_closesocket(fd);
         return -1;
     }
 
@@ -78,10 +72,10 @@ static int raw_connect(ncbp_conn_t *conn, const char *name, const char *pass,
 
 static void raw_close(ncbp_conn_t *conn)
 {
-    if (conn->fd >= 0) {
+    if (conn->fd != NCBP_INVALID_SOCKET) {
         shutdown(conn->fd, SHUT_RDWR);
-        close(conn->fd);
-        conn->fd = -1;
+        ncbp_closesocket(conn->fd);
+        conn->fd = NCBP_INVALID_SOCKET;
     }
 }
 
@@ -103,15 +97,17 @@ TEST(test_server_auth_failure)
 {
     if (start_test_server() != 0) return 1;
 
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in addr = {
-        .sin_family = AF_INET,
-        .sin_port = htons(TEST_PORT),
-    };
+    ncbp_socket_t fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(TEST_PORT);
     inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
     connect(fd, (struct sockaddr *)&addr, sizeof(addr));
 
-    ncbp_conn_t conn = { .fd = fd, .ssl = NULL };
+    ncbp_conn_t conn;
+    conn.fd = fd;
+    conn.ssl = NULL;
     uint8_t dev_id[NCBP_DEVICE_ID_LEN];
     ncbp_generate_device_id(dev_id);
     uint8_t bad_psk[NCBP_PSK_DKLEN];
@@ -148,19 +144,16 @@ TEST(test_clip_broadcast)
     ASSERT_EQ(raw_connect(&conn_a, "Client-A", TEST_PASS, id_a), 0);
     ASSERT_EQ(raw_connect(&conn_b, "Client-B", TEST_PASS, id_b), 0);
 
-    /* A gets PEER_JOIN for B */
     ncbp_msg_t *join = ncbp_conn_read_msg(&conn_a);
     ASSERT(join != NULL);
     ASSERT_EQ(join->header.type, NCBP_MSG_PEER_JOIN);
     ncbp_msg_free(join);
 
-    /* A sends CLIP */
     const char *text = "Hello from A!";
     ncbp_msg_t *clip = ncbp_msg_clip(id_a, text, strlen(text), 10);
     ncbp_conn_write_msg(&conn_a, clip);
     ncbp_msg_free(clip);
 
-    /* B receives CLIP_NOTIFY */
     ncbp_msg_t *notify = ncbp_conn_read_msg(&conn_b);
     ASSERT(notify != NULL);
     ASSERT_EQ(notify->header.type, NCBP_MSG_CLIP_NOTIFY);

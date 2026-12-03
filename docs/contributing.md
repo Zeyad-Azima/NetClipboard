@@ -189,6 +189,6 @@ clipboard content was received by the target device.
 
 - **Secret Send**: End-to-end encrypted ephemeral message delivery (designed but not yet implemented)
 - **File transfer**: Extending CLIP to support binary file payloads
-- **Windows support**: Platform clipboard integration for Windows (`clip.exe` / PowerShell)
+- **Windows GUI**: Native Win32 or WinUI desktop GUI (the CLI works on Windows today)
 - **Connection recovery**: Automatic reconnection with session resumption
 - **Additional tests**: TLS connections, mDNS discovery, targeted delivery, recv-from filtering

@@ -1,8 +1,8 @@
 #ifndef NCBP_CLIENT_H
 #define NCBP_CLIENT_H
 
-#include <pthread.h>
 #include <openssl/ssl.h>
+#include "platform.h"
 #include "protocol.h"
 #include "message.h"
 #include "io.h"
@@ -41,8 +41,8 @@ typedef struct {
     uint16_t        msg_counter;
 
     volatile int    running;
-    pthread_t       recv_thread;
-    pthread_t       clip_thread;
+    ncbp_thread_t   recv_thread;
+    ncbp_thread_t   clip_thread;
 
     uint8_t         last_clip_hash[NCBP_HASH_LEN];
     volatile int    setting_clipboard;
@@ -53,7 +53,7 @@ typedef struct {
 
     ncbp_peer_info_t peers[NCBP_MAX_CLIENTS];
     int             peer_count;
-    pthread_mutex_t peers_lock;
+    ncbp_mutex_t    peers_lock;
 } ncbp_client_t;
 
 int  ncbp_client_init(ncbp_client_t *cli, const char *server_host, int server_port,

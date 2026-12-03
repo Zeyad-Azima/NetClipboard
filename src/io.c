@@ -1,18 +1,17 @@
 #include "ncbp/io.h"
 #include "ncbp/log.h"
 #include <stdlib.h>
-#include <unistd.h>
 #include <errno.h>
 
 int ncbp_conn_read(ncbp_conn_t *conn, uint8_t *buf, size_t len)
 {
     size_t total = 0;
     while (total < len) {
-        ssize_t n;
+        int n;
         if (conn->ssl)
             n = SSL_read(conn->ssl, buf + total, (int)(len - total));
         else
-            n = read(conn->fd, buf + total, len - total);
+            n = recv(conn->fd, (char *)(buf + total), (int)(len - total), 0);
 
         if (n <= 0) return -1;
         total += (size_t)n;
@@ -24,11 +23,11 @@ int ncbp_conn_write(ncbp_conn_t *conn, const uint8_t *buf, size_t len)
 {
     size_t total = 0;
     while (total < len) {
-        ssize_t n;
+        int n;
         if (conn->ssl)
             n = SSL_write(conn->ssl, buf + total, (int)(len - total));
         else
-            n = write(conn->fd, buf + total, len - total);
+            n = send(conn->fd, (const char *)(buf + total), (int)(len - total), 0);
 
         if (n <= 0) return -1;
         total += (size_t)n;

@@ -1,6 +1,6 @@
 # NCBP Documentation
 
-The Network ClipBoard Protocol (NCBP) is a custom binary network protocol for real-time clipboard synchronization across devices on a shared network. It uses a client-server relay architecture over TCP with mandatory TLS 1.3 encryption, Pre-Shared Key authentication, and mDNS service discovery. The entire implementation is written in pure C with no dependencies beyond OpenSSL and pthreads.
+The Network ClipBoard Protocol (NCBP) is a custom binary network protocol for real-time clipboard synchronization across devices on a shared network. It supports Windows, Linux, macOS, Android, and iOS. NCBP uses a client-server relay architecture over TCP with mandatory TLS 1.3 encryption, Pre-Shared Key authentication, and mDNS service discovery. The entire implementation is written in pure C with a platform abstraction layer and no dependencies beyond OpenSSL.
 
 ![NCBP Architecture Overview](diagrams/architecture_overview.png)
 
@@ -56,13 +56,16 @@ The Network ClipBoard Protocol (NCBP) is a custom binary network protocol for re
 ```
 NetClipboard/
 ├── include/ncbp/        C library headers (public API)
+│   ├── platform.h       Cross-platform abstraction (sockets, threads, filesystem)
+│   ├── getopt.h         Portable getopt_long (wraps system or bundled impl)
+│   └── ...              Protocol, message, crypto, I/O, clipboard, discovery, log
 ├── src/                C library implementation
 ├── cmd/                CLI entry points (ncbp-server, ncbp-client)
-├── gui/                GTK3 desktop GUI applications
+├── gui/                GTK3 desktop GUI applications (Linux/macOS)
 ├── mobile/
 │   ├── android/        Android client (Kotlin + JNI)
 │   └── ios/            iOS client (SwiftUI + C bridge)
-├── tests/              Test suite
+├── tests/              Test suite (22 tests)
 ├── docs/               This documentation
 ├── certs/              Auto-generated TLS certificates
 ├── RFC_NCBP.md          Protocol specification

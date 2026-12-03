@@ -1,8 +1,8 @@
 #ifndef NCBP_SERVER_H
 #define NCBP_SERVER_H
 
-#include <pthread.h>
 #include <openssl/ssl.h>
+#include "platform.h"
 #include "protocol.h"
 #include "io.h"
 
@@ -14,7 +14,7 @@ typedef struct {
     int             authenticated;
     int             active;
     uint16_t        msg_counter;
-    pthread_t       thread;
+    ncbp_thread_t   thread;
 } ncbp_client_slot_t;
 
 typedef struct {
@@ -25,10 +25,10 @@ typedef struct {
     int             use_tls;
     SSL_CTX        *ssl_ctx;
 
-    int             listen_fd;
+    ncbp_socket_t   listen_fd;
     ncbp_client_slot_t clients[NCBP_MAX_CLIENTS];
     int             client_count;
-    pthread_mutex_t clients_lock;
+    ncbp_mutex_t    clients_lock;
     uint32_t        session_counter;
 
     volatile int    running;

@@ -2,11 +2,91 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 
 #ifdef __ANDROID__
 char *ncbp_clipboard_get(void) { return NULL; }
 int ncbp_clipboard_set(const char *text, size_t len) { (void)text; (void)len; return -1; }
+
+#elif defined(_WIN32)
+
+#include <windows.h>
+
+char *ncbp_clipboard_get(void)
+{
+    if (!OpenClipboard(NULL))
+        return NULL;
+
+    HANDLE h = GetClipboardData(CF_UNICODETEXT);
+    if (!h) {
+        CloseClipboard();
+        return NULL;
+    }
+
+    wchar_t *wide = (wchar_t *)GlobalLock(h);
+    if (!wide) {
+        CloseClipboard();
+        return NULL;
+    }
+
+    int utf8_len = WideCharToMultiByte(CP_UTF8, 0, wide, -1, NULL, 0, NULL, NULL);
+    if (utf8_len <= 0) {
+        GlobalUnlock(h);
+        CloseClipboard();
+        return NULL;
+    }
+
+    char *utf8 = malloc((size_t)utf8_len);
+    if (!utf8) {
+        GlobalUnlock(h);
+        CloseClipboard();
+        return NULL;
+    }
+
+    WideCharToMultiByte(CP_UTF8, 0, wide, -1, utf8, utf8_len, NULL, NULL);
+    GlobalUnlock(h);
+    CloseClipboard();
+    return utf8;
+}
+
+int ncbp_clipboard_set(const char *text, size_t len)
+{
+    int wide_len = MultiByteToWideChar(CP_UTF8, 0, text, (int)len, NULL, 0);
+    if (wide_len <= 0)
+        return -1;
+
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)(wide_len + 1) * sizeof(wchar_t));
+    if (!hMem)
+        return -1;
+
+    wchar_t *wide = (wchar_t *)GlobalLock(hMem);
+    if (!wide) {
+        GlobalFree(hMem);
+        return -1;
+    }
+
+    MultiByteToWideChar(CP_UTF8, 0, text, (int)len, wide, wide_len);
+    wide[wide_len] = L'\0';
+    GlobalUnlock(hMem);
+
+    if (!OpenClipboard(NULL)) {
+        GlobalFree(hMem);
+        return -1;
+    }
+
+    EmptyClipboard();
+    if (!SetClipboardData(CF_UNICODETEXT, hMem)) {
+        CloseClipboard();
+        GlobalFree(hMem);
+        return -1;
+    }
+
+    CloseClipboard();
+    return 0;
+}
+
 #else
 
 static int run_cmd_read(const char *cmd, char **out)

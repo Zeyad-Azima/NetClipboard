@@ -1,10 +1,9 @@
 #include "ncbp/ncbp.h"
+#include "ncbp/getopt.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <signal.h>
-#include <getopt.h>
-#include <arpa/inet.h>
 
 static ncbp_client_t g_client;
 
@@ -35,6 +34,8 @@ static void usage(const char *prog)
 
 int main(int argc, char **argv)
 {
+    ncbp_platform_init();
+
     int port = NCBP_DEFAULT_PORT;
     const char *passphrase = "netclipboard";
     const char *device_name = NULL;
@@ -123,7 +124,9 @@ int main(int argc, char **argv)
 
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
+#ifndef _WIN32
     signal(SIGPIPE, SIG_IGN);
+#endif
 
     if (ncbp_client_init(&g_client, server_host, port, passphrase,
                         device_name, use_tls) != 0) {
@@ -170,5 +173,6 @@ int main(int argc, char **argv)
     }
 
     ncbp_client_run(&g_client);
+    ncbp_platform_cleanup();
     return 0;
 }

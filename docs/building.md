@@ -14,14 +14,16 @@ This produces all binaries in the `build/` directory.
 
 ## Prerequisites
 
-| Dependency       | Minimum Version | Purpose                              |
-|------------------|-----------------|--------------------------------------|
-| CMake            | 3.16            | Build system                         |
-| GCC or Clang     | C11 support     | Compiler                             |
-| OpenSSL          | 1.1.1           | TLS 1.3, PBKDF2, HMAC, SHA-256, X509|
-| pthreads         | POSIX           | Threading (server + client)          |
-| GTK 3 (optional) | 3.20            | Desktop GUI applications             |
-| pkg-config       | any             | GTK3 detection                       |
+| Dependency       | Minimum Version | Platform    | Purpose                              |
+|------------------|-----------------|-------------|--------------------------------------|
+| CMake            | 3.16            | All         | Build system                         |
+| GCC or Clang     | C11 support     | Linux/macOS | Compiler                             |
+| MSVC or MinGW    | VS 2019+        | Windows     | Compiler                             |
+| OpenSSL          | 1.1.1           | All         | TLS 1.3, PBKDF2, HMAC, SHA-256, X509|
+| pthreads         | POSIX           | Linux/macOS | Threading                            |
+| Win32 API        | —               | Windows     | Threading, clipboard, mDNS discovery |
+| GTK 3 (optional) | 3.20            | Linux/macOS | Desktop GUI applications             |
+| pkg-config       | any             | Linux/macOS | GTK3 detection                       |
 
 ### Installing Prerequisites
 
@@ -58,9 +60,23 @@ export PKG_CONFIG_PATH="/opt/homebrew/opt/openssl@3/lib/pkgconfig"
 brew install gtk+3
 ```
 
+**Windows (MSVC + vcpkg):**
+
+```cmd
+vcpkg install openssl:x64-windows
+```
+
+Or install OpenSSL from the [Shining Light installer](https://slproweb.com/products/Win32OpenSSL.html).
+
+**Windows (MSYS2 / MinGW):**
+
+```bash
+pacman -S mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-openssl
+```
+
 ### Clipboard Tools
 
-NCBP uses platform-native clipboard commands. Install at least one:
+NCBP uses platform-native clipboard access. On Linux, install at least one clipboard tool:
 
 | Platform         | Tool            | Install                             |
 |------------------|-----------------|-------------------------------------|
@@ -68,8 +84,9 @@ NCBP uses platform-native clipboard commands. Install at least one:
 | Linux (X11)      | xsel            | `sudo apt install xsel`             |
 | Linux (Wayland)  | wl-clipboard    | `sudo apt install wl-clipboard`     |
 | macOS            | pbcopy/pbpaste  | Built-in, no install needed         |
+| Windows          | Win32 API       | Built-in, no install needed         |
 
-NCBP auto-detects the available clipboard tool at runtime.
+On macOS and Windows, clipboard access is built in and requires no additional tools. NCBP auto-detects the available clipboard backend at runtime.
 
 ## Build Options
 
@@ -86,10 +103,36 @@ cmake -DCMAKE_BUILD_TYPE=Release ..
 cmake -DCMAKE_BUILD_TYPE=RelWithDebInfo ..
 ```
 
+### Windows Build
+
+**Visual Studio (MSVC):**
+
+```cmd
+mkdir build && cd build
+
+:: With vcpkg
+cmake .. -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+
+:: Or with manually installed OpenSSL
+cmake .. -DOPENSSL_ROOT_DIR=C:/OpenSSL-Win64
+
+cmake --build . --config Release
+```
+
+**MinGW / MSYS2:**
+
+```bash
+mkdir build && cd build
+cmake .. -G "MinGW Makefiles"
+mingw32-make -j$(nproc)
+```
+
+On Windows, the build automatically links `ws2_32` (Winsock 2) and `iphlpapi` (network adapter enumeration for mDNS). A bundled `getopt_long` implementation is compiled since MSVC does not provide `<getopt.h>`. The GTK3 GUI is not built on Windows.
+
 ### Compiler Selection
 
 ```bash
-# Use Clang instead of GCC
+# Use Clang instead of GCC (Linux/macOS)
 cmake -DCMAKE_C_COMPILER=clang ..
 ```
 
@@ -215,7 +258,7 @@ Results: 22/22 passed
 Could NOT find OpenSSL
 ```
 
-Install OpenSSL development headers. On Debian/Ubuntu: `sudo apt install libssl-dev`.
+Install OpenSSL development headers. On Debian/Ubuntu: `sudo apt install libssl-dev`. On Windows with vcpkg: `vcpkg install openssl:x64-windows`. On Windows with a manual install, pass `-DOPENSSL_ROOT_DIR=C:/OpenSSL-Win64`.
 
 **Wrong CMake version:**
 
@@ -225,9 +268,13 @@ CMake 3.16 or higher is required
 
 Upgrade CMake: `sudo apt install cmake` or install from https://cmake.org.
 
-**Linker errors with pthreads:**
+**Linker errors with pthreads (Linux/macOS):**
 
 Ensure your system has POSIX thread support. On Linux this is standard. On some minimal systems, install `libc6-dev`.
+
+**Winsock/ws2_32 linker errors (Windows):**
+
+The CMake build links `ws2_32` and `iphlpapi` automatically on Windows. If you see unresolved externals for Winsock functions, verify that you are building on Windows and that the Win32 SDK is installed (included with Visual Studio "Desktop development with C++").
 
 ## Clean Build
 

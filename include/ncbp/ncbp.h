@@ -1,6 +1,7 @@
 #ifndef NCBP_H
 #define NCBP_H
 
+#include "platform.h"
 #include "protocol.h"
 #include "message.h"
 #include "crypto.h"

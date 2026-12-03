@@ -5,12 +5,7 @@
 
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 #include <errno.h>
-#include <signal.h>
-#include <arpa/inet.h>
-#include <sys/socket.h>
-#include <netinet/tcp.h>
 
 static int find_free_slot(ncbp_server_t *srv)
 {
@@ -30,7 +25,7 @@ int ncbp_server_broadcast(ncbp_server_t *srv, const ncbp_msg_t *msg,
     if (ncbp_msg_pack(msg, &buf, &len) != 0)
         return -1;
 
-    pthread_mutex_lock(&srv->clients_lock);
+    ncbp_mutex_lock(&srv->clients_lock);
     for (int i = 0; i < NCBP_MAX_CLIENTS; i++) {
         ncbp_client_slot_t *c = &srv->clients[i];
         if (!c->active || !c->authenticated)
@@ -40,7 +35,7 @@ int ncbp_server_broadcast(ncbp_server_t *srv, const ncbp_msg_t *msg,
             continue;
         ncbp_conn_write(&c->conn, buf, len);
     }
-    pthread_mutex_unlock(&srv->clients_lock);
+    ncbp_mutex_unlock(&srv->clients_lock);
     free(buf);
     return 0;
 }
@@ -55,7 +50,7 @@ static int broadcast_targeted(ncbp_server_t *srv, const ncbp_msg_t *msg,
     if (ncbp_msg_pack(msg, &buf, &len) != 0)
         return -1;
 
-    pthread_mutex_lock(&srv->clients_lock);
+    ncbp_mutex_lock(&srv->clients_lock);
     for (int i = 0; i < NCBP_MAX_CLIENTS; i++) {
         ncbp_client_slot_t *c = &srv->clients[i];
         if (!c->active || !c->authenticated)
@@ -74,7 +69,7 @@ static int broadcast_targeted(ncbp_server_t *srv, const ncbp_msg_t *msg,
         if (!matched) continue;
         ncbp_conn_write(&c->conn, buf, len);
     }
-    pthread_mutex_unlock(&srv->clients_lock);
+    ncbp_mutex_unlock(&srv->clients_lock);
     free(buf);
     return 0;
 }
@@ -124,7 +119,7 @@ static int authenticate_client(ncbp_server_t *srv, ncbp_client_slot_t *slot)
     ncbp_peer_info_t peers[NCBP_MAX_CLIENTS];
     int peer_count = 0;
 
-    pthread_mutex_lock(&srv->clients_lock);
+    ncbp_mutex_lock(&srv->clients_lock);
     for (int i = 0; i < NCBP_MAX_CLIENTS; i++) {
         ncbp_client_slot_t *c = &srv->clients[i];
         if (c->active && c->authenticated &&
@@ -135,7 +130,7 @@ static int authenticate_client(ncbp_server_t *srv, ncbp_client_slot_t *slot)
             peer_count++;
         }
     }
-    pthread_mutex_unlock(&srv->clients_lock);
+    ncbp_mutex_unlock(&srv->clients_lock);
 
     ncbp_msg_t *welcome = ncbp_msg_welcome(srv->device_id, slot->session_id,
                                           peers, peer_count, 0);
@@ -238,16 +233,16 @@ static void remove_client(ncbp_server_t *srv, ncbp_client_slot_t *slot)
         SSL_free(slot->conn.ssl);
         slot->conn.ssl = NULL;
     }
-    if (slot->conn.fd >= 0) {
-        close(slot->conn.fd);
-        slot->conn.fd = -1;
+    if (slot->conn.fd != NCBP_INVALID_SOCKET) {
+        ncbp_closesocket(slot->conn.fd);
+        slot->conn.fd = NCBP_INVALID_SOCKET;
     }
 
-    pthread_mutex_lock(&srv->clients_lock);
+    ncbp_mutex_lock(&srv->clients_lock);
     slot->active = 0;
     slot->authenticated = 0;
     srv->client_count--;
-    pthread_mutex_unlock(&srv->clients_lock);
+    ncbp_mutex_unlock(&srv->clients_lock);
 
     if (was_auth) {
         NCBP_INFO("Removed client %s", slot->device_name);
@@ -269,7 +264,7 @@ static void *client_thread(void *arg)
     /* TLS handshake */
     if (srv->use_tls) {
         slot->conn.ssl = SSL_new(srv->ssl_ctx);
-        SSL_set_fd(slot->conn.ssl, slot->conn.fd);
+        SSL_set_fd(slot->conn.ssl, (int)slot->conn.fd);
         if (SSL_accept(slot->conn.ssl) <= 0) {
             NCBP_WARN("TLS handshake failed");
             remove_client(srv, slot);
@@ -292,34 +287,32 @@ int ncbp_server_init(ncbp_server_t *srv, const char *host, int port,
     strncpy(srv->host, host, sizeof(srv->host) - 1);
     srv->port = port;
     srv->use_tls = use_tls;
-    srv->listen_fd = -1;
+    srv->listen_fd = NCBP_INVALID_SOCKET;
     srv->running = 0;
 
     ncbp_generate_device_id(srv->device_id);
     if (ncbp_derive_psk(passphrase, srv->psk) != 0)
         return -1;
 
-    pthread_mutex_init(&srv->clients_lock, NULL);
+    ncbp_mutex_init(&srv->clients_lock);
 
     for (int i = 0; i < NCBP_MAX_CLIENTS; i++) {
-        srv->clients[i].conn.fd = -1;
+        srv->clients[i].conn.fd = NCBP_INVALID_SOCKET;
         srv->clients[i].active = 0;
     }
 
     if (use_tls) {
         if (cert_path && key_path) {
-            /* Check if certs exist, generate if not */
-            if (access(cert_path, R_OK) != 0 || access(key_path, R_OK) != 0) {
+            if (ncbp_access(cert_path, 0) != 0 || ncbp_access(key_path, 0) != 0) {
                 if (ncbp_generate_self_signed_cert(cert_path, key_path) != 0)
                     return -1;
             }
             srv->ssl_ctx = ncbp_tls_server_ctx(cert_path, key_path);
         } else {
-            /* Default paths */
             const char *dc = "certs/ncbp-server.crt";
             const char *dk = "certs/ncbp-server.key";
-            if (access(dc, R_OK) != 0 || access(dk, R_OK) != 0) {
-                system("mkdir -p certs");
+            if (ncbp_access(dc, 0) != 0 || ncbp_access(dk, 0) != 0) {
+                ncbp_mkdir("certs");
                 if (ncbp_generate_self_signed_cert(dc, dk) != 0)
                     return -1;
             }
@@ -334,29 +327,29 @@ int ncbp_server_init(ncbp_server_t *srv, const char *host, int port,
 int ncbp_server_start(ncbp_server_t *srv)
 {
     srv->listen_fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (srv->listen_fd < 0) {
+    if (srv->listen_fd == NCBP_INVALID_SOCKET) {
         NCBP_ERROR("socket(): %s", strerror(errno));
         return -1;
     }
 
     int opt = 1;
-    setsockopt(srv->listen_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    setsockopt(srv->listen_fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt));
 
-    struct sockaddr_in addr = {
-        .sin_family = AF_INET,
-        .sin_port = htons(srv->port),
-    };
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(srv->port);
     inet_pton(AF_INET, srv->host, &addr.sin_addr);
 
     if (bind(srv->listen_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
         NCBP_ERROR("bind(): %s", strerror(errno));
-        close(srv->listen_fd);
+        ncbp_closesocket(srv->listen_fd);
         return -1;
     }
 
     if (listen(srv->listen_fd, 32) < 0) {
         NCBP_ERROR("listen(): %s", strerror(errno));
-        close(srv->listen_fd);
+        ncbp_closesocket(srv->listen_fd);
         return -1;
     }
 
@@ -366,28 +359,35 @@ int ncbp_server_start(ncbp_server_t *srv)
 
     while (srv->running) {
         struct sockaddr_in client_addr;
-        socklen_t addrlen = sizeof(client_addr);
-        int fd = accept(srv->listen_fd, (struct sockaddr *)&client_addr, &addrlen);
-        if (fd < 0) {
+        int addrlen = sizeof(client_addr);
+        ncbp_socket_t fd = accept(srv->listen_fd, (struct sockaddr *)&client_addr,
+#ifdef _WIN32
+                                  &addrlen);
+#else
+                                  (socklen_t *)&addrlen);
+#endif
+        if (fd == NCBP_INVALID_SOCKET) {
+#ifndef _WIN32
             if (errno == EINTR) continue;
+#endif
             if (!srv->running) break;
-            NCBP_ERROR("accept(): %s", strerror(errno));
+            NCBP_ERROR("accept() failed");
             continue;
         }
 
         int nodelay = 1;
-        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, sizeof(nodelay));
 
         char client_ip[INET_ADDRSTRLEN];
         inet_ntop(AF_INET, &client_addr.sin_addr, client_ip, sizeof(client_ip));
         NCBP_INFO("New connection from %s:%d", client_ip, ntohs(client_addr.sin_port));
 
-        pthread_mutex_lock(&srv->clients_lock);
+        ncbp_mutex_lock(&srv->clients_lock);
         int idx = find_free_slot(srv);
         if (idx < 0) {
-            pthread_mutex_unlock(&srv->clients_lock);
+            ncbp_mutex_unlock(&srv->clients_lock);
             NCBP_WARN("Server full, rejecting connection");
-            close(fd);
+            ncbp_closesocket(fd);
             continue;
         }
 
@@ -397,18 +397,14 @@ int ncbp_server_start(ncbp_server_t *srv)
         slot->conn.ssl = NULL;
         slot->active = 1;
         srv->client_count++;
-        pthread_mutex_unlock(&srv->clients_lock);
+        ncbp_mutex_unlock(&srv->clients_lock);
 
         struct { ncbp_server_t *srv; int slot_idx; } *ctx = malloc(sizeof(*ctx));
         ctx->srv = srv;
         ctx->slot_idx = idx;
 
-        pthread_attr_t attr;
-        pthread_attr_init(&attr);
-        pthread_attr_setstacksize(&attr, 2 * 1024 * 1024);
-        pthread_create(&slot->thread, &attr, client_thread, ctx);
-        pthread_attr_destroy(&attr);
-        pthread_detach(slot->thread);
+        ncbp_thread_create(&slot->thread, client_thread, ctx);
+        ncbp_thread_detach(slot->thread);
     }
 
     return 0;
@@ -418,13 +414,13 @@ void ncbp_server_stop(ncbp_server_t *srv)
 {
     srv->running = 0;
 
-    if (srv->listen_fd >= 0) {
+    if (srv->listen_fd != NCBP_INVALID_SOCKET) {
         shutdown(srv->listen_fd, SHUT_RDWR);
-        close(srv->listen_fd);
-        srv->listen_fd = -1;
+        ncbp_closesocket(srv->listen_fd);
+        srv->listen_fd = NCBP_INVALID_SOCKET;
     }
 
-    pthread_mutex_lock(&srv->clients_lock);
+    ncbp_mutex_lock(&srv->clients_lock);
     for (int i = 0; i < NCBP_MAX_CLIENTS; i++) {
         if (srv->clients[i].active) {
             if (srv->clients[i].conn.ssl) {
@@ -432,22 +428,22 @@ void ncbp_server_stop(ncbp_server_t *srv)
                 SSL_free(srv->clients[i].conn.ssl);
                 srv->clients[i].conn.ssl = NULL;
             }
-            if (srv->clients[i].conn.fd >= 0) {
+            if (srv->clients[i].conn.fd != NCBP_INVALID_SOCKET) {
                 shutdown(srv->clients[i].conn.fd, SHUT_RDWR);
-                close(srv->clients[i].conn.fd);
-                srv->clients[i].conn.fd = -1;
+                ncbp_closesocket(srv->clients[i].conn.fd);
+                srv->clients[i].conn.fd = NCBP_INVALID_SOCKET;
             }
             srv->clients[i].active = 0;
         }
     }
     srv->client_count = 0;
-    pthread_mutex_unlock(&srv->clients_lock);
+    ncbp_mutex_unlock(&srv->clients_lock);
 
     if (srv->ssl_ctx) {
         SSL_CTX_free(srv->ssl_ctx);
         srv->ssl_ctx = NULL;
     }
 
-    pthread_mutex_destroy(&srv->clients_lock);
+    ncbp_mutex_destroy(&srv->clients_lock);
     NCBP_INFO("Server stopped");
 }

@@ -2,7 +2,7 @@
 #define NCBP_DISCOVERY_H
 
 #include <stdint.h>
-#include <netinet/in.h>
+#include "platform.h"
 
 #define NCBP_MDNS_ADDR   "224.0.0.251"
 #define NCBP_MDNS_PORT   5353
@@ -18,7 +18,7 @@ typedef struct {
 } ncbp_discovered_server_t;
 
 typedef struct {
-    int      sock;
+    ncbp_socket_t sock;
     char     service_name[256];
     char     hostname[256];
     uint32_t ip;

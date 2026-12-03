@@ -12,7 +12,10 @@ enum ncbp_log_level {
 
 void ncbp_log_set_level(enum ncbp_log_level level);
 void ncbp_log_write(enum ncbp_log_level level, const char *fmt, ...)
-    __attribute__((format(printf, 2, 3)));
+#ifndef _MSC_VER
+    __attribute__((format(printf, 2, 3)))
+#endif
+    ;
 
 #define NCBP_DEBUG(...) ncbp_log_write(NCBP_LOG_DEBUG, __VA_ARGS__)
 #define NCBP_INFO(...)  ncbp_log_write(NCBP_LOG_INFO,  __VA_ARGS__)

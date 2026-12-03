@@ -7,7 +7,12 @@
 #include <openssl/x509.h>
 #include <openssl/pem.h>
 #include <openssl/err.h>
+#ifdef _WIN32
+#include <io.h>
+#include <direct.h>
+#else
 #include <sys/stat.h>
+#endif
 
 int ncbp_derive_psk(const char *passphrase, uint8_t out[NCBP_PSK_DKLEN])
 {
@@ -119,7 +124,9 @@ int ncbp_generate_self_signed_cert(const char *cert_path, const char *key_path)
     if (!f) goto cleanup;
     PEM_write_PrivateKey(f, pkey, NULL, NULL, 0, NULL, NULL);
     fclose(f);
+#ifndef _WIN32
     chmod(key_path, 0600);
+#endif
 
     f = fopen(cert_path, "w");
     if (!f) goto cleanup;

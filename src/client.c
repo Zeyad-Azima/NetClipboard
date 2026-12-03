@@ -5,13 +5,7 @@
 
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
-#include <unistd.h>
 #include <errno.h>
-#include <arpa/inet.h>
-#include <sys/socket.h>
-#include <netinet/tcp.h>
-#include <netdb.h>
 
 int ncbp_client_init(ncbp_client_t *cli, const char *server_host, int server_port,
                     const char *passphrase, const char *device_name, int use_tls)
@@ -20,7 +14,7 @@ int ncbp_client_init(ncbp_client_t *cli, const char *server_host, int server_por
     strncpy(cli->server_host, server_host, sizeof(cli->server_host) - 1);
     cli->server_port = server_port;
     cli->use_tls = use_tls;
-    cli->conn.fd = -1;
+    cli->conn.fd = NCBP_INVALID_SOCKET;
     cli->running = 0;
 
     ncbp_generate_device_id(cli->device_id);
@@ -28,13 +22,13 @@ int ncbp_client_init(ncbp_client_t *cli, const char *server_host, int server_por
     if (device_name)
         strncpy(cli->device_name, device_name, NCBP_MAX_DEVICE_NAME);
     else
-        gethostname(cli->device_name, NCBP_MAX_DEVICE_NAME);
+        ncbp_gethostname(cli->device_name, NCBP_MAX_DEVICE_NAME);
     cli->device_name[NCBP_MAX_DEVICE_NAME] = '\0';
 
     if (ncbp_derive_psk(passphrase, cli->psk) != 0)
         return -1;
 
-    pthread_mutex_init(&cli->peers_lock, NULL);
+    ncbp_mutex_init(&cli->peers_lock);
 
     if (use_tls) {
         cli->ssl_ctx = ncbp_tls_client_ctx();
@@ -46,8 +40,10 @@ int ncbp_client_init(ncbp_client_t *cli, const char *server_host, int server_por
 
 int ncbp_client_connect(ncbp_client_t *cli)
 {
-    struct addrinfo hints = { .ai_family = AF_INET, .ai_socktype = SOCK_STREAM };
-    struct addrinfo *res;
+    struct addrinfo hints, *res;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
     char port_str[16];
     snprintf(port_str, sizeof(port_str), "%d", cli->server_port);
 
@@ -57,18 +53,18 @@ int ncbp_client_connect(ncbp_client_t *cli)
     }
 
     cli->conn.fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-    if (cli->conn.fd < 0) {
+    if (cli->conn.fd == NCBP_INVALID_SOCKET) {
         freeaddrinfo(res);
         return -1;
     }
 
     int nodelay = 1;
-    setsockopt(cli->conn.fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+    setsockopt(cli->conn.fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, sizeof(nodelay));
 
-    if (connect(cli->conn.fd, res->ai_addr, res->ai_addrlen) < 0) {
+    if (connect(cli->conn.fd, res->ai_addr, (int)res->ai_addrlen) < 0) {
         NCBP_ERROR("connect(): %s", strerror(errno));
-        close(cli->conn.fd);
-        cli->conn.fd = -1;
+        ncbp_closesocket(cli->conn.fd);
+        cli->conn.fd = NCBP_INVALID_SOCKET;
         freeaddrinfo(res);
         return -1;
     }
@@ -79,7 +75,7 @@ int ncbp_client_connect(ncbp_client_t *cli)
     /* TLS handshake */
     if (cli->use_tls) {
         cli->conn.ssl = SSL_new(cli->ssl_ctx);
-        SSL_set_fd(cli->conn.ssl, cli->conn.fd);
+        SSL_set_fd(cli->conn.ssl, (int)cli->conn.fd);
         if (SSL_connect(cli->conn.ssl) <= 0) {
             NCBP_ERROR("TLS handshake failed");
             return -1;
@@ -124,10 +120,10 @@ int ncbp_client_connect(ncbp_client_t *cli)
                       &cli->session_id, peers, &peer_count, NCBP_MAX_CLIENTS);
     ncbp_msg_free(resp);
 
-    pthread_mutex_lock(&cli->peers_lock);
+    ncbp_mutex_lock(&cli->peers_lock);
     cli->peer_count = peer_count;
     memcpy(cli->peers, peers, peer_count * sizeof(ncbp_peer_info_t));
-    pthread_mutex_unlock(&cli->peers_lock);
+    ncbp_mutex_unlock(&cli->peers_lock);
 
     const char *mode_str = cli->mode == NCBP_MODE_SEND ? "send-only" :
                            cli->mode == NCBP_MODE_RECV ? "receive-only" : "send+receive";
@@ -161,14 +157,14 @@ static int resolve_send_targets(ncbp_client_t *cli,
                                 uint8_t (*out)[NCBP_DEVICE_ID_LEN])
 {
     int count = 0;
-    pthread_mutex_lock(&cli->peers_lock);
+    ncbp_mutex_lock(&cli->peers_lock);
     for (int i = 0; i < cli->peer_count && count < cli->send_to_count; i++) {
         if (name_in_list(cli->peers[i].name, cli->send_to, cli->send_to_count)) {
             memcpy(out[count], cli->peers[i].device_id, NCBP_DEVICE_ID_LEN);
             count++;
         }
     }
-    pthread_mutex_unlock(&cli->peers_lock);
+    ncbp_mutex_unlock(&cli->peers_lock);
     return count;
 }
 
@@ -180,10 +176,10 @@ static void handle_clip_notify(ncbp_client_t *cli, ncbp_msg_t *msg)
     }
 
     if (cli->recv_from_count > 0) {
-        pthread_mutex_lock(&cli->peers_lock);
+        ncbp_mutex_lock(&cli->peers_lock);
         const char *sender = peer_name_by_id(cli, msg->header.device_id);
         int allowed = sender && name_in_list(sender, cli->recv_from, cli->recv_from_count);
-        pthread_mutex_unlock(&cli->peers_lock);
+        ncbp_mutex_unlock(&cli->peers_lock);
         if (!allowed) {
             NCBP_DEBUG("Ignoring CLIP_NOTIFY (not in recv-from list)");
             return;
@@ -234,13 +230,13 @@ static void handle_peer_event(ncbp_client_t *cli, ncbp_msg_t *msg)
                                 peer_id, name, sizeof(name)) != 0)
             return;
 
-        pthread_mutex_lock(&cli->peers_lock);
+        ncbp_mutex_lock(&cli->peers_lock);
         if (cli->peer_count < NCBP_MAX_CLIENTS) {
             memcpy(cli->peers[cli->peer_count].device_id, peer_id, NCBP_DEVICE_ID_LEN);
             strncpy(cli->peers[cli->peer_count].name, name, NCBP_MAX_DEVICE_NAME);
             cli->peer_count++;
         }
-        pthread_mutex_unlock(&cli->peers_lock);
+        ncbp_mutex_unlock(&cli->peers_lock);
 
         NCBP_INFO("Peer joined: %s", name);
         if (cli->interactive)
@@ -253,7 +249,7 @@ static void handle_peer_event(ncbp_client_t *cli, ncbp_msg_t *msg)
         memcpy(peer_id, msg->payload, NCBP_DEVICE_ID_LEN);
 
         char name[NCBP_MAX_DEVICE_NAME + 1] = "unknown";
-        pthread_mutex_lock(&cli->peers_lock);
+        ncbp_mutex_lock(&cli->peers_lock);
         for (int i = 0; i < cli->peer_count; i++) {
             if (memcmp(cli->peers[i].device_id, peer_id, NCBP_DEVICE_ID_LEN) == 0) {
                 strncpy(name, cli->peers[i].name, NCBP_MAX_DEVICE_NAME);
@@ -263,7 +259,7 @@ static void handle_peer_event(ncbp_client_t *cli, ncbp_msg_t *msg)
                 break;
             }
         }
-        pthread_mutex_unlock(&cli->peers_lock);
+        ncbp_mutex_unlock(&cli->peers_lock);
 
         NCBP_INFO("Peer left: %s", name);
         if (cli->interactive)
@@ -342,7 +338,7 @@ static void *clipboard_thread_func(void *arg)
     }
 
     while (cli->running) {
-        usleep(500000); /* 500ms poll */
+        ncbp_sleep_ms(500);
         if (!cli->running || cli->setting_clipboard)
             continue;
 
@@ -363,9 +359,9 @@ static void *clipboard_thread_func(void *arg)
                 memcpy(preview, text, plen);
                 preview[plen] = '\0';
                 if (cli->send_to_count > 0)
-                    printf("[COPY sent → targeted] %s\n", preview);
+                    printf("[COPY sent -> targeted] %s\n", preview);
                 else
-                    printf("[COPY sent → all] %s\n", preview);
+                    printf("[COPY sent -> all] %s\n", preview);
                 fflush(stdout);
             }
         }
@@ -403,12 +399,8 @@ int ncbp_client_run(ncbp_client_t *cli)
 {
     cli->running = 1;
 
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, 2 * 1024 * 1024);
-    pthread_create(&cli->recv_thread, &attr, recv_thread_func, cli);
-    pthread_create(&cli->clip_thread, &attr, clipboard_thread_func, cli);
-    pthread_attr_destroy(&attr);
+    ncbp_thread_create(&cli->recv_thread, recv_thread_func, cli);
+    ncbp_thread_create(&cli->clip_thread, clipboard_thread_func, cli);
 
     if (cli->interactive) {
         const char *mode_label = cli->mode == NCBP_MODE_SEND ? " [SEND ONLY]" :
@@ -433,7 +425,7 @@ int ncbp_client_run(ncbp_client_t *cli)
             if (strcmp(line, "/quit") == 0) break;
 
             if (strcmp(line, "/list") == 0 || strcmp(line, "/peers") == 0) {
-                pthread_mutex_lock(&cli->peers_lock);
+                ncbp_mutex_lock(&cli->peers_lock);
                 if (cli->peer_count == 0) {
                     printf("  No peers connected\n");
                 } else {
@@ -451,7 +443,7 @@ int ncbp_client_run(ncbp_client_t *cli)
                         printf("    %d) %s%s\n", i + 1, cli->peers[i].name, tags);
                     }
                 }
-                pthread_mutex_unlock(&cli->peers_lock);
+                ncbp_mutex_unlock(&cli->peers_lock);
                 fflush(stdout);
                 continue;
             }
@@ -472,17 +464,17 @@ int ncbp_client_run(ncbp_client_t *cli)
                     cli->send_to_count = 0;
                     printf("  Send-to: all peers (broadcast)\n");
                 } else if (*arg == '\0') {
-                    pthread_mutex_lock(&cli->peers_lock);
+                    ncbp_mutex_lock(&cli->peers_lock);
                     if (cli->peer_count == 0) {
                         printf("  No peers connected\n");
-                        pthread_mutex_unlock(&cli->peers_lock);
+                        ncbp_mutex_unlock(&cli->peers_lock);
                     } else {
                         printf("  Pick peers to send to (numbers separated by spaces, 'all' to clear):\n");
                         for (int i = 0; i < cli->peer_count; i++)
                             printf("    %d) %s\n", i + 1, cli->peers[i].name);
                         printf("  > ");
                         fflush(stdout);
-                        pthread_mutex_unlock(&cli->peers_lock);
+                        ncbp_mutex_unlock(&cli->peers_lock);
                         char pick[4096];
                         if (fgets(pick, sizeof(pick), stdin)) {
                             size_t plen = strlen(pick);
@@ -492,7 +484,7 @@ int ncbp_client_run(ncbp_client_t *cli)
                                 printf("  Send-to: all peers (broadcast)\n");
                             } else {
                                 cli->send_to_count = 0;
-                                pthread_mutex_lock(&cli->peers_lock);
+                                ncbp_mutex_lock(&cli->peers_lock);
                                 char *tok = strtok(pick, " ,");
                                 while (tok && cli->send_to_count < NCBP_MAX_CLIENTS) {
                                     int num = atoi(tok);
@@ -502,7 +494,7 @@ int ncbp_client_run(ncbp_client_t *cli)
                                     }
                                     tok = strtok(NULL, " ,");
                                 }
-                                pthread_mutex_unlock(&cli->peers_lock);
+                                ncbp_mutex_unlock(&cli->peers_lock);
                                 if (cli->send_to_count > 0) {
                                     printf("  Send-to: ");
                                     for (int i = 0; i < cli->send_to_count; i++)
@@ -521,7 +513,7 @@ int ncbp_client_run(ncbp_client_t *cli)
                     strncpy(buf, arg, sizeof(buf) - 1);
                     buf[sizeof(buf) - 1] = '\0';
 
-                    pthread_mutex_lock(&cli->peers_lock);
+                    ncbp_mutex_lock(&cli->peers_lock);
                     char *tok = strtok(buf, ", ");
                     while (tok && cli->send_to_count < NCBP_MAX_CLIENTS) {
                         while (*tok == ' ') tok++;
@@ -538,7 +530,7 @@ int ncbp_client_run(ncbp_client_t *cli)
                         }
                         tok = strtok(NULL, ", ");
                     }
-                    pthread_mutex_unlock(&cli->peers_lock);
+                    ncbp_mutex_unlock(&cli->peers_lock);
 
                     printf("  Send-to: ");
                     for (int i = 0; i < cli->send_to_count; i++)
@@ -558,17 +550,17 @@ int ncbp_client_run(ncbp_client_t *cli)
                     cli->recv_from_count = 0;
                     printf("  Recv-from: all peers\n");
                 } else if (*arg == '\0') {
-                    pthread_mutex_lock(&cli->peers_lock);
+                    ncbp_mutex_lock(&cli->peers_lock);
                     if (cli->peer_count == 0) {
                         printf("  No peers connected\n");
-                        pthread_mutex_unlock(&cli->peers_lock);
+                        ncbp_mutex_unlock(&cli->peers_lock);
                     } else {
                         printf("  Pick peers to receive from (numbers separated by spaces, 'all' to clear):\n");
                         for (int i = 0; i < cli->peer_count; i++)
                             printf("    %d) %s\n", i + 1, cli->peers[i].name);
                         printf("  > ");
                         fflush(stdout);
-                        pthread_mutex_unlock(&cli->peers_lock);
+                        ncbp_mutex_unlock(&cli->peers_lock);
                         char pick[4096];
                         if (fgets(pick, sizeof(pick), stdin)) {
                             size_t plen = strlen(pick);
@@ -578,7 +570,7 @@ int ncbp_client_run(ncbp_client_t *cli)
                                 printf("  Recv-from: all peers\n");
                             } else {
                                 cli->recv_from_count = 0;
-                                pthread_mutex_lock(&cli->peers_lock);
+                                ncbp_mutex_lock(&cli->peers_lock);
                                 char *tok = strtok(pick, " ,");
                                 while (tok && cli->recv_from_count < NCBP_MAX_CLIENTS) {
                                     int num = atoi(tok);
@@ -588,7 +580,7 @@ int ncbp_client_run(ncbp_client_t *cli)
                                     }
                                     tok = strtok(NULL, " ,");
                                 }
-                                pthread_mutex_unlock(&cli->peers_lock);
+                                ncbp_mutex_unlock(&cli->peers_lock);
                                 if (cli->recv_from_count > 0) {
                                     printf("  Recv-from: ");
                                     for (int i = 0; i < cli->recv_from_count; i++)
@@ -607,7 +599,7 @@ int ncbp_client_run(ncbp_client_t *cli)
                     strncpy(buf, arg, sizeof(buf) - 1);
                     buf[sizeof(buf) - 1] = '\0';
 
-                    pthread_mutex_lock(&cli->peers_lock);
+                    ncbp_mutex_lock(&cli->peers_lock);
                     char *tok = strtok(buf, ", ");
                     while (tok && cli->recv_from_count < NCBP_MAX_CLIENTS) {
                         while (*tok == ' ') tok++;
@@ -624,7 +616,7 @@ int ncbp_client_run(ncbp_client_t *cli)
                         }
                         tok = strtok(NULL, ", ");
                     }
-                    pthread_mutex_unlock(&cli->peers_lock);
+                    ncbp_mutex_unlock(&cli->peers_lock);
 
                     printf("  Recv-from: ");
                     for (int i = 0; i < cli->recv_from_count; i++)
@@ -676,7 +668,7 @@ int ncbp_client_run(ncbp_client_t *cli)
         }
     } else {
         /* Non-interactive: just wait for recv thread to finish */
-        pthread_join(cli->recv_thread, NULL);
+        ncbp_thread_join(cli->recv_thread);
     }
 
     ncbp_client_disconnect(cli);
@@ -685,7 +677,7 @@ int ncbp_client_run(ncbp_client_t *cli)
 
 void ncbp_client_disconnect(ncbp_client_t *cli)
 {
-    if (!cli->running && cli->conn.fd < 0)
+    if (!cli->running && cli->conn.fd == NCBP_INVALID_SOCKET)
         return;
 
     cli->running = 0;
@@ -702,16 +694,16 @@ void ncbp_client_disconnect(ncbp_client_t *cli)
         SSL_free(cli->conn.ssl);
         cli->conn.ssl = NULL;
     }
-    if (cli->conn.fd >= 0) {
+    if (cli->conn.fd != NCBP_INVALID_SOCKET) {
         shutdown(cli->conn.fd, SHUT_RDWR);
-        close(cli->conn.fd);
-        cli->conn.fd = -1;
+        ncbp_closesocket(cli->conn.fd);
+        cli->conn.fd = NCBP_INVALID_SOCKET;
     }
     if (cli->ssl_ctx) {
         SSL_CTX_free(cli->ssl_ctx);
         cli->ssl_ctx = NULL;
     }
 
-    pthread_mutex_destroy(&cli->peers_lock);
+    ncbp_mutex_destroy(&cli->peers_lock);
     NCBP_INFO("Disconnected");
 }

@@ -1,11 +1,9 @@
 #include "ncbp/ncbp.h"
+#include "ncbp/getopt.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <signal.h>
-#include <getopt.h>
-#include <pthread.h>
-#include <unistd.h>
 
 static ncbp_server_t g_server;
 static ncbp_announcer_t g_announcer;
@@ -23,7 +21,7 @@ static void *mdns_thread(void *arg)
     ncbp_announcer_t *a = arg;
     while (a->running) {
         ncbp_announcer_send(a);
-        sleep(60);
+        ncbp_sleep_ms(60000);
     }
     return NULL;
 }
@@ -48,6 +46,7 @@ static void usage(const char *prog)
 
 int main(int argc, char **argv)
 {
+    ncbp_platform_init();
     const char *host = "0.0.0.0";
     int port = NCBP_DEFAULT_PORT;
     const char *passphrase = "netclipboard";
@@ -93,7 +92,9 @@ int main(int argc, char **argv)
 
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
+#ifndef _WIN32
     signal(SIGPIPE, SIG_IGN);
+#endif
 
     if (ncbp_server_init(&g_server, host, port, passphrase, use_tls,
                         cert_path, key_path) != 0) {
@@ -105,9 +106,9 @@ int main(int argc, char **argv)
     if (use_mdns) {
         if (ncbp_announcer_init(&g_announcer, server_name, (uint16_t)port, 1) == 0) {
             g_mdns_active = 1;
-            pthread_t tid;
-            pthread_create(&tid, NULL, mdns_thread, &g_announcer);
-            pthread_detach(tid);
+            ncbp_thread_t tid;
+            ncbp_thread_create(&tid, mdns_thread, &g_announcer);
+            ncbp_thread_detach(tid);
             NCBP_INFO("mDNS announced as %s", server_name);
         } else {
             NCBP_WARN("mDNS announcement failed (continuing without it)");
@@ -120,5 +121,6 @@ int main(int argc, char **argv)
     if (g_mdns_active)
         ncbp_announcer_close(&g_announcer);
 
+    ncbp_platform_cleanup();
     return 0;
 }

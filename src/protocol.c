@@ -1,8 +1,14 @@
 #include "ncbp/protocol.h"
 #include <string.h>
+#include <openssl/rand.h>
+
+#ifdef _WIN32
+#include <winsock2.h>
+#include <windows.h>
+#else
 #include <arpa/inet.h>
 #include <sys/time.h>
-#include <openssl/rand.h>
+#endif
 
 static void write_u16(uint8_t *p, uint16_t v) { v = htons(v); memcpy(p, &v, 2); }
 static void write_u32(uint8_t *p, uint32_t v) { v = htonl(v); memcpy(p, &v, 4); }
@@ -68,17 +74,27 @@ int ncbp_header_unpack(const uint8_t buf[NCBP_HEADER_SIZE], ncbp_header_t *h)
     return 0;
 }
 
+#ifdef _WIN32
+uint64_t ncbp_timestamp_now(void)
+{
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    uint64_t t = ((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+    t -= 116444736000000000ULL;
+    return t / 10000;
+}
+#else
 uint64_t ncbp_timestamp_now(void)
 {
     struct timeval tv;
     gettimeofday(&tv, NULL);
     return (uint64_t)tv.tv_sec * 1000 + (uint64_t)tv.tv_usec / 1000;
 }
+#endif
 
 void ncbp_generate_device_id(uint8_t out[NCBP_DEVICE_ID_LEN])
 {
     RAND_bytes(out, NCBP_DEVICE_ID_LEN);
-    /* Set UUID v4 variant bits */
     out[6] = (out[6] & 0x0F) | 0x40;
     out[8] = (out[8] & 0x3F) | 0x80;
 }

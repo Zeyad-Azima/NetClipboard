@@ -1,0 +1,34 @@
+# Build artifacts
+build/
+*.o
+*.so
+*.dylib
+*.a
+
+# Android build
+mobile/android/.gradle/
+mobile/android/app/build/
+mobile/android/app/.cxx/
+mobile/android/build/
+mobile/android/local.properties
+
+# APK binaries
+*.apk
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# TLS certs (sensitive)
+certs/*.pem
+certs/*.key
+certs/*.crt
+
+# Rendered drafts (regenerable from XML)
+draft-azima-ncbp-00.txt
+draft-azima-ncbp-00.html
+
+# OS
+.DS_Store
+Thumbs.db
